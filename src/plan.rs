@@ -348,6 +348,19 @@ impl Operation {
                         parsed.modifier(m, first)?;
                     }
                 }
+                // pacman operations with no winget counterpart: say so rather
+                // than handing winget an option it would reject confusingly.
+                Some(c @ ('U' | 'F' | 'D' | 'T')) => {
+                    let why = match c {
+                        'U' => "there are no local package files to install",
+                        'F' => "there is no file database",
+                        'D' => "there is no package database to edit",
+                        _ => "there is no dependency tracking",
+                    };
+                    return Err(RayError::Unsupported(format!(
+                        "'{first}' is not supported: {why} on Windows"
+                    )));
+                }
                 Some(c @ ('s' | 'r' | 'q')) if short.chars().all(|m| "syuirnqewo".contains(m)) => {
                     let upper: String = c.to_ascii_uppercase().to_string() + &short[1..];
                     return Err(RayError::InvalidArguments(format!(
@@ -828,7 +841,21 @@ mod tests {
 
     #[test]
     fn unsupported_modifiers_are_rejected() {
-        for line in ["-Sc", "-Qk", "-Ssi", "-Rx vim", "-S -s -i vim", "-Suw"] {
+        for line in [
+            "-Sc",
+            "-Qk",
+            "-Ql",
+            "-Qdt",
+            "-Sg",
+            "-Ssi",
+            "-Rx vim",
+            "-S -s -i vim",
+            "-Suw",
+            "-U x",
+            "-Fy",
+            "-D",
+            "-T",
+        ] {
             assert!(run(line).is_err(), "{line} should be rejected");
         }
     }

@@ -2,7 +2,12 @@
 name = "ray"
 version = "0.4.0"
 edition = "2021"
-description = "pacman/yay-style commands for winget"
+description = "pacman and yay style commands for winget, scoop and Chocolatey"
+license = "MIT"
+repository = "https://github.com/tonybenoy/ray"
+readme = "README.md"
+keywords = ["pacman", "yay", "winget", "scoop", "chocolatey"]
+categories = ["command-line-utilities"]
 
 [lib]
 name = "ray"
