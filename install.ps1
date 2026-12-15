@@ -89,7 +89,11 @@ Write-Host "    installed to $dest"
 Unblock-File $dest -ErrorAction SilentlyContinue
 
 # 4. Optionally self-sign so Smart App Control runs it on this machine.
-if (-not $NoSign) {
+# Releases signed by a real certificate need no local signature.
+$signed = (Get-AuthenticodeSignature -LiteralPath $dest).Status -eq 'Valid'
+if ($signed) {
+    Write-Host "    release is code-signed; skipping local signing"
+} elseif (-not $NoSign) {
     Write-Step 'Self-signing for local Smart App Control trust'
     $subject = 'CN=ray-local-signing'
     $cert = Get-ChildItem Cert:\CurrentUser\My |
