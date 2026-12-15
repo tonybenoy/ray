@@ -24,6 +24,9 @@
 .PARAMETER SkipPath
     Do not modify PATH.
 
+.PARAMETER SkipChecksum
+    Install even if the release publishes no ray.exe.sha256 (releases before v0.4.0).
+
 .EXAMPLE
     irm https://raw.githubusercontent.com/tonybenoy/ray/main/install.ps1 | iex
 
@@ -35,7 +38,8 @@ param(
     [string]$Version    = 'latest',
     [string]$InstallDir = "$env:USERPROFILE\.local\bin",
     [switch]$NoSign,
-    [switch]$SkipPath
+    [switch]$SkipPath,
+    [switch]$SkipChecksum
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,11 +54,36 @@ $url = if ($Version -eq 'latest') {
     "https://github.com/$Repo/releases/download/$Version/ray.exe"
 }
 
-# 2. Download into place.
+# 2. Download to a temp file and verify it against the release's SHA-256
+#    before it goes anywhere near PATH or gets signed.
 $dest = Join-Path $InstallDir 'ray.exe'
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-Write-Step "Downloading ray ($Version) -> $dest"
-Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("ray-install-" + [guid]::NewGuid() + '.exe')
+Write-Step "Downloading ray ($Version)"
+Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+
+$expected = $null
+try {
+    Invoke-WebRequest -Uri "$url.sha256" -OutFile "$tmp.sha256" -UseBasicParsing
+    $expected = ((Get-Content -LiteralPath "$tmp.sha256" -Raw).Trim() -split '\s+')[0]
+    Remove-Item -LiteralPath "$tmp.sha256" -Force
+} catch {
+    if (-not $SkipChecksum) {
+        Remove-Item -LiteralPath $tmp -Force
+        throw "No ray.exe.sha256 for $Version; refusing to install unverified. Pass -SkipChecksum to override."
+    }
+    Write-Warning "No checksum published for $Version; installing unverified (-SkipChecksum)."
+}
+if ($expected) {
+    $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+    if ($actual -ne $expected) {
+        Remove-Item -LiteralPath $tmp -Force
+        throw "Checksum mismatch for ray.exe (expected $expected, got $actual). Not installing."
+    }
+    Write-Host "    sha256 verified"
+}
+Move-Item -LiteralPath $tmp -Destination $dest -Force
+Write-Host "    installed to $dest"
 
 # 3. Strip Mark-of-the-Web (quiets SmartScreen; does not by itself satisfy SAC).
 Unblock-File $dest -ErrorAction SilentlyContinue

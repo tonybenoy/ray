@@ -22,24 +22,34 @@
 
 .PARAMETER NoSign
     Skip local self-signing (use if Smart App Control is off).
+
+.PARAMETER SkipChecksum
+    Install even if the release publishes no ray.exe.sha256 (releases before v0.4.0).
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$TargetPath,
     [Parameter(Mandatory)][string]$CurrentVersion,
     [string]$Repo = 'tonybenoy/ray',
-    [switch]$NoSign
+    [switch]$NoSign,
+    [switch]$SkipChecksum
 )
 
 $ErrorActionPreference = 'Stop'
 function Write-Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
+
+# Leading numeric part of a tag such as v1.2.3 or 1.2.3-beta.1.
+function ConvertTo-Version([string]$s) {
+    if ($s -match '^v?(\d+(\.\d+){1,3})') { return [version]$Matches[1] }
+    throw "Unrecognised version '$s'"
+}
 
 # 1. Find the latest release.
 $headers = @{ 'User-Agent' = 'ray-self-update' }
 $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
 $latest = $rel.tag_name.TrimStart('v')
 
-if ([version]$latest -le [version]$CurrentVersion) {
+if ((ConvertTo-Version $latest) -le (ConvertTo-Version $CurrentVersion)) {
     Write-Host "ray is already up to date (v$CurrentVersion)."
     exit 0
 }
@@ -49,11 +59,32 @@ Write-Step "Updating ray v$CurrentVersion -> v$latest"
 $asset = $rel.assets | Where-Object { $_.name -eq 'ray.exe' } | Select-Object -First 1
 if (-not $asset) { Write-Error "Release v$latest has no ray.exe asset."; exit 1 }
 
-# 3. Download it.
-$tmp = Join-Path $env:TEMP "ray-update-$latest.exe"
+# 3. Download it into a fresh temp directory, then check it against the
+#    release's published SHA-256 before trusting (and signing) it.
+$work = Join-Path ([IO.Path]::GetTempPath()) ("ray-update-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $work | Out-Null
+$tmp = Join-Path $work 'ray.exe'
 Write-Step "Downloading $($asset.browser_download_url)"
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -UseBasicParsing
 Unblock-File $tmp -ErrorAction SilentlyContinue
+
+$sumAsset = $rel.assets | Where-Object { $_.name -eq 'ray.exe.sha256' } | Select-Object -First 1
+if ($sumAsset) {
+    $sumFile = Join-Path $work 'ray.exe.sha256'
+    Invoke-WebRequest -Uri $sumAsset.browser_download_url -OutFile $sumFile -UseBasicParsing
+    $expected = ((Get-Content -LiteralPath $sumFile -Raw).Trim() -split '\s+')[0]
+    $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+    if ($actual -ne $expected) {
+        Remove-Item -LiteralPath $work -Recurse -Force
+        Write-Error "Checksum mismatch for ray.exe (expected $expected, got $actual). Not installing."
+        exit 1
+    }
+    Write-Host "    sha256 verified"
+} elseif (-not $SkipChecksum) {
+    Remove-Item -LiteralPath $work -Recurse -Force
+    Write-Error "Release v$latest publishes no ray.exe.sha256; refusing to install unverified. Pass -SkipChecksum to override."
+    exit 1
+}
 
 # 4. Self-sign so Smart App Control keeps running it (same cert as install.ps1).
 if (-not $NoSign) {
@@ -75,12 +106,21 @@ if (-not $NoSign) {
 }
 
 # 5. Swap it in. The running exe can be renamed but not overwritten, so move the
-#    old binary aside and move the new one into its place.
+#    old binary aside and move the new one into its place, restoring the old
+#    one if that fails. The .old file stays while ray is running; the next
+#    update removes it.
 Write-Step 'Installing update'
 $backup = "$TargetPath.old"
 Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-Move-Item  -LiteralPath $TargetPath -Destination $backup -Force
-Move-Item  -LiteralPath $tmp -Destination $TargetPath -Force
+Move-Item -LiteralPath $TargetPath -Destination $backup -Force
+try {
+    Move-Item -LiteralPath $tmp -Destination $TargetPath -Force
+} catch {
+    Move-Item -LiteralPath $backup -Destination $TargetPath -Force
+    throw
+} finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
 Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
 
 Write-Host "ray updated to v$latest. Restart your shell or re-run ray." -ForegroundColor Green

@@ -2,91 +2,87 @@ name: Build and Release
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+
 permissions:
-  contents: write
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
-
+    permissions:
+      contents: read
+      id-token: write      # build provenance attestation
+      attestations: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          components: rustfmt, clippy
 
-      - name: Run tests
-        run: cargo test
+      - name: Format
+        run: cargo fmt --check
 
-      - name: Build project
-        run: cargo build --release
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Upload release asset
-        uses: actions/upload-artifact@v5
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target/release/ray.exe -Algorithm SHA256).Hash
+          "$hash  ray.exe" | Set-Content -NoNewline -Encoding ascii target/release/ray.exe.sha256
+          Get-Content target/release/ray.exe.sha256
+
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: target/release/ray.exe
+
+      - uses: actions/upload-artifact@v5
         with:
           name: ray-windows
-          path: target/release/ray.exe
+          path: |
+            target/release/ray.exe
+            target/release/ray.exe.sha256
 
-      - name: Zip winget-pkg folder
-        run: |
-          if (Test-Path "./winget-pkg") {
-            Compress-Archive -Path "./winget-pkg" -DestinationPath "./ray-winget.zip"
-          } else {
-            Write-Host "winget-pkg folder not found, skipping zip creation"
-            echo "null" > ray-winget.zip
-          }
-
-      #- name: Upload winget release asset
-      #  uses: actions/upload-artifact@v5
-      #  with:
-      #    name: ray-winget
-      #    path: ray-winget.zip
   release:
+    # Publish once per version: bump `version` in Cargo.toml to release.
+    # An existing release is never replaced, so a tag always matches its binary.
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Download build artifact
-        uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v5
         with:
           name: ray-windows
-          path: .
+          path: dist
 
-      #- name: Download winget artifact
-      #  uses: actions/download-artifact@v5
-      #  with:
-      #    name: ray-winget
-      #    path: .
+      - name: Read version
+        run: echo "VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" >> "$GITHUB_ENV"
 
-      - name: Extract version from Cargo.toml
-        id: cargo-version
-        run: echo "VERSION=$(grep '^version =' Cargo.toml | sed -n 's/version = \"\([0-9.]*\)\"/\1/p')" >> $GITHUB_ENV
-        shell: bash
-
-      - name: Delete existing release if it exists
+      - name: Create release if this version is new
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v${{ env.VERSION }} >/dev/null 2>&1; then
-            echo "Release v${{ env.VERSION }} exists, deleting..."
-            gh release delete v${{ env.VERSION }} --yes
-          else
-            echo "Release v${{ env.VERSION }} does not exist"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION is already released; bump the version in Cargo.toml to publish a new one."
+            exit 0
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-
-      - name: Create GitHub Release
-        run: |
-          gh release create v${{ env.VERSION }} \
-          --title "v${{ env.VERSION }}" \
-          ray.exe
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
+          gh release create "v$VERSION" \
+            --title "v$VERSION" \
+            --target "$GITHUB_SHA" \
+            --generate-notes \
+            dist/ray.exe dist/ray.exe.sha256
