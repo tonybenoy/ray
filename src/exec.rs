@@ -1,70 +1,71 @@
-//! Running winget.
+//! Running the package manager.
 
-use crate::{RayError, Result};
+use crate::backend::Backend;
+use crate::plan::Step;
+use crate::{ui, RayError, Result};
 use log::info;
 use std::io::{self, IsTerminal};
 use std::process::{Command, Stdio};
 
-pub const WINGET: &str = "winget";
-
-/// Run each invocation in order, stopping at the first failure. With
-/// `dry_run`, print the commands instead of running them.
-pub fn run_all(invocations: &[Vec<String>], dry_run: bool) -> Result<()> {
-    for args in invocations {
-        if dry_run {
-            println!("{}", display(args));
-        } else {
-            run(args)?;
+/// Run each step in order, stopping at the first failure. With `dry_run`,
+/// print the commands instead of running them (and skip confirmations).
+pub fn run_all(backend: Backend, steps: &[Step], dry_run: bool) -> Result<()> {
+    let mut skip_next = false;
+    for step in steps {
+        match step {
+            Step::ConfirmUpgrade if dry_run => {}
+            Step::ConfirmUpgrade => skip_next = !ui::confirm_upgrade(backend)?,
+            Step::Exec(_) if std::mem::take(&mut skip_next) => {}
+            Step::Exec(args) if dry_run => println!("{}", display(backend, args)),
+            Step::Exec(args) => run(backend, args)?,
         }
     }
     Ok(())
 }
 
-/// Run winget with inherited stdio; a non-zero exit becomes an error carrying
-/// winget's exit code so ray can exit with it.
-fn run(args: &[String]) -> Result<()> {
-    info!("executing {:?}", args);
+/// Run the backend with inherited stdio; a non-zero exit becomes an error
+/// carrying its exit code so ray can exit with it.
+pub fn run(backend: Backend, args: &[String]) -> Result<()> {
+    info!("executing {} {:?}", backend.program(), args);
     // Progress goes to stderr so stdout stays clean for pipes (`ray -Q | findstr x`).
-    if color_stderr() {
-        eprintln!("\x1b[1;34m::\x1b[0m \x1b[1m{}\x1b[0m", display(args));
-    } else {
-        eprintln!(":: {}", display(args));
-    }
-    let status = spawn_error(Command::new(WINGET).args(args).status())?;
+    ui::progress(&display(backend, args));
+    let status = spawn_error(backend, Command::new(backend.program()).args(args).status())?;
     if status.success() {
         Ok(())
     } else {
         Err(RayError::ExecutionFailed {
-            command: display(args),
+            command: display(backend, args),
             code: status.code(),
         })
     }
 }
 
-/// Run winget and capture its stdout (stderr still reaches the terminal).
-pub fn capture(args: &[String]) -> Result<String> {
-    info!("capturing {:?}", args);
+/// Run the backend and capture its stdout (stderr still reaches the terminal).
+/// A non-zero exit is not an error: winget exits non-zero when nothing
+/// matches, and callers treat an empty result as "nothing found".
+pub fn capture(backend: Backend, args: &[String]) -> Result<String> {
+    info!("capturing {} {:?}", backend.program(), args);
     let output = spawn_error(
-        Command::new(WINGET)
+        backend,
+        Command::new(backend.program())
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output(),
     )?;
-    // winget exits non-zero when nothing matches; the caller handles an empty table.
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn spawn_error<T>(result: io::Result<T>) -> Result<T> {
+fn spawn_error<T>(backend: Backend, result: io::Result<T>) -> Result<T> {
     result.map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => RayError::WingetMissing,
+        io::ErrorKind::NotFound => RayError::BackendMissing(backend),
         _ => RayError::Io(e),
     })
 }
 
 /// The command as a user would type it, quoting arguments that contain spaces.
-pub fn display(args: &[String]) -> String {
-    let mut line = String::from(WINGET);
+pub fn display(backend: Backend, args: &[String]) -> String {
+    let mut line = String::from(backend.name());
     for a in args {
         line.push(' ');
         if a.is_empty() || a.contains([' ', '\t', '"']) {
@@ -97,6 +98,10 @@ mod tests {
     #[test]
     fn display_quotes_spaces() {
         let args = ["install".to_string(), "Visual Studio".to_string()];
-        assert_eq!(display(&args), r#"winget install "Visual Studio""#);
+        assert_eq!(
+            display(Backend::Winget, &args),
+            r#"winget install "Visual Studio""#
+        );
+        assert_eq!(display(Backend::Scoop, &args[..1]), "scoop install");
     }
 }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Template: CI replaces __VERSION__ when publishing a release. -->
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>ray</id>
+    <version>__VERSION__</version>
+    <title>ray</title>
+    <authors>Tony Benoy</authors>
+    <owners>Tony Benoy</owners>
+    <projectUrl>https://github.com/tonybenoy/ray</projectUrl>
+    <projectSourceUrl>https://github.com/tonybenoy/ray</projectSourceUrl>
+    <bugTrackerUrl>https://github.com/tonybenoy/ray/issues</bugTrackerUrl>
+    <licenseUrl>https://github.com/tonybenoy/ray/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <tags>pacman yay winget scoop chocolatey package-manager cli</tags>
+    <summary>pacman and yay style commands for winget, scoop and Chocolatey</summary>
+    <description>Ray maps pacman/yay commands (-S, -Syu, -Rns, -Qs, ...) to winget, scoop or Chocolatey, so Arch muscle memory works on Windows.</description>
+    <releaseNotes>https://github.com/tonybenoy/ray/releases/tag/v__VERSION__</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

@@ -1,5 +1,10 @@
 name: Build and Release
 
+# Optional steps switch on with repository variables (Settings > Secrets and
+# variables > Actions), so the workflow runs unchanged until they are set up:
+#   WINGET_PUBLISH=true       + secret WINGET_TOKEN        -> PR each release to winget-pkgs
+#   CHOCO_PUBLISH=true        + secret CHOCO_API_KEY       -> push each release to Chocolatey
+
 on:
   push:
     branches: [main]
@@ -62,6 +67,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      created: ${{ steps.publish.outputs.created }}
+      version: ${{ steps.version.outputs.version }}
+      sha256: ${{ steps.version.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v5
 
@@ -70,19 +79,85 @@ jobs:
           name: ray-windows
           path: dist
 
-      - name: Read version
-        run: echo "VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" >> "$GITHUB_ENV"
+      - name: Read version and checksum
+        id: version
+        run: |
+          echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(cut -d' ' -f1 dist/ray.exe.sha256)" >> "$GITHUB_OUTPUT"
+
+      - name: Scoop manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA256: ${{ steps.version.outputs.sha256 }}
+        run: |
+          jq -n --arg v "$VERSION" --arg h "$SHA256" '{
+            version: $v,
+            description: "pacman and yay style commands for winget, scoop and Chocolatey",
+            homepage: "https://github.com/tonybenoy/ray",
+            license: "MIT",
+            architecture: { "64bit": {
+              url: "https://github.com/tonybenoy/ray/releases/download/v\($v)/ray.exe",
+              hash: ($h | ascii_downcase)
+            } },
+            bin: "ray.exe",
+            checkver: { github: "https://github.com/tonybenoy/ray" },
+            autoupdate: { architecture: { "64bit": {
+              url: "https://github.com/tonybenoy/ray/releases/download/v$version/ray.exe",
+              hash: { url: "$url.sha256" }
+            } } }
+          }' > dist/ray.json
+          cat dist/ray.json
 
       - name: Create release if this version is new
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "v$VERSION is already released; bump the version in Cargo.toml to publish a new one."
+            echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           gh release create "v$VERSION" \
             --title "v$VERSION" \
             --target "$GITHUB_SHA" \
             --generate-notes \
-            dist/ray.exe dist/ray.exe.sha256
+            dist/ray.exe dist/ray.exe.sha256 dist/ray.json
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+  winget:
+    # The first version must be submitted by hand (see README, "Publishing");
+    # after that, each release opens a PR to microsoft/winget-pkgs.
+    needs: release
+    if: needs.release.outputs.created == 'true' && vars.WINGET_PUBLISH == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: TonyBenoy.Ray
+          release-tag: v${{ needs.release.outputs.version }}
+          installers-regex: 'ray\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
+
+  chocolatey:
+    needs: release
+    if: needs.release.outputs.created == 'true' && vars.CHOCO_PUBLISH == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pack and push
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SHA256: ${{ needs.release.outputs.sha256 }}
+          CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
+        run: |
+          Set-Location packaging/chocolatey
+          foreach ($f in 'ray.nuspec', 'tools/chocolateyinstall.ps1') {
+            (Get-Content $f -Raw).Replace('__VERSION__', $env:VERSION).Replace('__SHA256__', $env:SHA256) |
+              Set-Content $f -NoNewline
+          }
+          choco pack ray.nuspec
+          choco push "ray.$env:VERSION.nupkg" --source https://push.chocolatey.org/ --api-key $env:CHOCO_API_KEY
