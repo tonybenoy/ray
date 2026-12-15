@@ -21,8 +21,12 @@ fn run(args: &[String]) -> Result<(), RayError> {
             print!("{HELP}");
             Ok(())
         }
-        Action::Version => {
+        Action::Version { backend } => {
             println!("ray {}", env!("CARGO_PKG_VERSION"));
+            match ray::query::version(backend) {
+                Ok(v) => println!("{} {}", backend.name(), v),
+                Err(_) => println!("{} not found", backend.name()),
+            }
             Ok(())
         }
         Action::SelfUpdate => self_update::run(),

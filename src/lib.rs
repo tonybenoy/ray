@@ -121,7 +121,7 @@ options:
     --completions powershell
                        print a completion script for your $PROFILE
     --self-update      update ray to the latest release
-    -V, --version      show ray's version
+    -V, -v, --version  show ray's and the backend's version
     -h, --help         show this help
 
 package manager options go after the package name: ray -S vim -e --scope user

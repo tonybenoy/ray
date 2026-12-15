@@ -191,7 +191,7 @@ These work anywhere on the command line.
 | `--backend <name>`  | `winget` (default), `scoop` or `choco`                    |
 | `--completions powershell` | print the tab-completion script                    |
 | `--self-update`     | update ray to the latest release                          |
-| `-V`, `--version`   | print ray's version                                       |
+| `-V`, `-v`, `--version` | print ray's version and the backend's                 |
 | `-h`, `--help`      | print the summary (only as the first argument; after an operation, `-h` is winget's `--silent`) |
 
 Environment variables:

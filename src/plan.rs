@@ -10,7 +10,10 @@ use crate::{RayError, Result};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Help,
-    Version,
+    /// ray's version, and the backend's (like `yay -V` shows libalpm's).
+    Version {
+        backend: Backend,
+    },
     SelfUpdate,
     /// Print a shell completion script.
     Completions {
@@ -126,7 +129,8 @@ pub fn plan(args: &[String], env_backend: Option<&str>) -> Result<Action> {
     };
     match first.as_str() {
         "-h" | "--help" => return Ok(Action::Help),
-        "-V" | "--version" => return Ok(Action::Version),
+        // pacman's -V; -v too, since winget, scoop and choco spell it that way.
+        "-V" | "-v" | "--version" => return Ok(Action::Version { backend }),
         "--self-update" | "self-update" => return Ok(Action::SelfUpdate),
         "--completions" => {
             return Ok(Action::Completions {
@@ -718,7 +722,18 @@ mod tests {
     fn meta_actions() {
         let p = |l: &str| plan(&args(l), None).unwrap();
         assert_eq!(p("-h"), Action::Help);
-        assert_eq!(p("--version"), Action::Version);
+        let version = Action::Version {
+            backend: Backend::Winget,
+        };
+        assert_eq!(p("--version"), version);
+        assert_eq!(p("-V"), version);
+        assert_eq!(p("-v"), version);
+        assert_eq!(
+            p("-v --backend scoop"),
+            Action::Version {
+                backend: Backend::Scoop
+            }
+        );
         assert_eq!(p("--self-update"), Action::SelfUpdate);
         assert_eq!(
             p("--completions"),

@@ -4,6 +4,13 @@ All notable changes to ray. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-15
+
+### Changed
+
+- `ray -v` now prints ray's version, like `-V`, instead of passing `-v` to
+  winget. Both also print the backend's version, as `yay -V` prints libalpm's.
+
 ## [0.4.0] - 2026-12-15
 
 ray now works like pacman and yay, not only as a list of fixed flags.
@@ -97,6 +104,7 @@ ray now works like pacman and yay, not only as a list of fixed flags.
   `-Qi`, `-Si` and `-Qs` mapped to winget. Anything else is passed through to
   winget.
 
+[0.4.1]: https://github.com/tonybenoy/ray/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/tonybenoy/ray/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonybenoy/ray/releases/tag/v0.3.0
 [0.2.0]: https://github.com/tonybenoy/ray/releases/tag/v0.2.0
