@@ -20,6 +20,12 @@ pub fn run() -> Result<()> {
 
     info!("running self-update for {}", exe.display());
     let status = Command::new("powershell")
+        // Run from a PowerShell 7 terminal, ray inherits a PSModulePath that
+        // lists PowerShell 7's modules first. Windows PowerShell 5.1 would
+        // then load 7's Microsoft.PowerShell.Utility, which lacks
+        // Get-FileHash. (pwsh clears it when it starts powershell.exe itself;
+        // ray must do the same.) Without it, 5.1 uses its own default.
+        .env_remove("PSModulePath")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script_path)
         .arg("-TargetPath")

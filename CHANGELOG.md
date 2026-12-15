@@ -4,6 +4,18 @@ All notable changes to ray. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-15
+
+### Fixed
+
+- `ray --self-update` failed with "The term 'Get-FileHash' is not recognized"
+  when run from a PowerShell 7 terminal. ray passed on PowerShell 7's module
+  path to the Windows PowerShell that runs the updater, which then loaded
+  PowerShell 7's incompatible modules. ray now clears it, and the install and
+  update scripts fall back to .NET's SHA-256 if `Get-FileHash` is missing.
+  Updating from v0.5.0 or older in PowerShell 7 still hits the old bug; see
+  [troubleshooting](docs/troubleshooting.md#self-update-get-filehash-is-not-recognized).
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
@@ -127,6 +139,7 @@ ray now works like pacman and yay, not only as a list of fixed flags.
   `-Qi`, `-Si` and `-Qs` mapped to winget. Anything else is passed through to
   winget.
 
+[0.5.1]: https://github.com/tonybenoy/ray/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/tonybenoy/ray/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tonybenoy/ray/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonybenoy/ray/releases/tag/v0.3.0

@@ -27,6 +27,22 @@ run the script once over the top. Building from source also works. See
 Releases before v0.4.0 publish no checksum. Install a newer version, or pass
 `-SkipChecksum` if you really want the old one.
 
+### Self-update: "Get-FileHash is not recognized"
+
+ray v0.5.0 and older fail this way when `ray --self-update` runs in a
+PowerShell 7 terminal: the updater runs in Windows PowerShell, which picks up
+PowerShell 7's modules from the inherited `PSModulePath`. v0.5.1 fixes it.
+Nothing is changed when it fails. To update an older ray, clear the variable
+for that one command:
+
+```powershell
+$env:PSModulePath = $null; ray --self-update
+```
+
+That only affects the current terminal; open a new one afterwards. Running
+`ray --self-update` from Windows PowerShell or `cmd` works too, as does
+running the [install script](installation.md#install-script) again.
+
 ### `ray -syu` says "did you mean -Syu?"
 
 pacman operations are case-sensitive. The operation letter is upper-case

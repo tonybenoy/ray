@@ -38,6 +38,19 @@ param(
 $ErrorActionPreference = 'Stop'
 function Write-Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 
+# SHA-256 of a file, upper-case hex. Get-FileHash goes missing when Windows
+# PowerShell inherits PowerShell 7's module path (ray v0.5.0 and older pass it
+# on), so fall back to .NET.
+function Get-Sha256([string]$path) {
+    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+        return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '') }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+
 # Leading numeric part of a tag such as v1.2.3 or 1.2.3-beta.1.
 function ConvertTo-Version([string]$s) {
     if ($s -match '^v?(\d+(\.\d+){1,3})') { return [version]$Matches[1] }
@@ -73,7 +86,7 @@ if ($sumAsset) {
     $sumFile = Join-Path $work 'ray.exe.sha256'
     Invoke-WebRequest -Uri $sumAsset.browser_download_url -OutFile $sumFile -UseBasicParsing
     $expected = ((Get-Content -LiteralPath $sumFile -Raw).Trim() -split '\s+')[0]
-    $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+    $actual = Get-Sha256 $tmp
     if ($actual -ne $expected) {
         Remove-Item -LiteralPath $work -Recurse -Force
         Write-Error "Checksum mismatch for ray.exe (expected $expected, got $actual). Not installing."

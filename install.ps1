@@ -47,6 +47,18 @@ $Repo = 'tonybenoy/ray'
 
 function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 
+# SHA-256 of a file, upper-case hex. Get-FileHash goes missing when Windows
+# PowerShell inherits PowerShell 7's module path, so fall back to .NET.
+function Get-Sha256([string]$path) {
+    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+        return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '') }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+
 # 1. Resolve the download URL.
 $url = if ($Version -eq 'latest') {
     "https://github.com/$Repo/releases/latest/download/ray.exe"
@@ -75,7 +87,7 @@ try {
     Write-Warning "No checksum published for $Version; installing unverified (-SkipChecksum)."
 }
 if ($expected) {
-    $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+    $actual = Get-Sha256 $tmp
     if ($actual -ne $expected) {
         Remove-Item -LiteralPath $tmp -Force
         throw "Checksum mismatch for ray.exe (expected $expected, got $actual). Not installing."

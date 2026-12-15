@@ -1,6 +1,6 @@
 [package]
 name = "ray"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "pacman and yay style commands for winget, scoop and Chocolatey"
 license = "MIT"
