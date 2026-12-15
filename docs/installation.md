@@ -22,7 +22,8 @@ It runs entirely as you, with no administrator rights, and:
    anywhere near your PATH
 3. moves it to `%USERPROFILE%\.local\bin\ray.exe` (or `-InstallDir`) and removes
    the downloaded-from-the-internet mark
-4. signs it locally (see below), unless you pass `-NoSign`
+4. if the release isn't code-signed, signs it locally (see below), unless you
+   pass `-NoSign`
 5. adds the folder to your user PATH, unless you pass `-SkipPath`
 
 | Option               | Effect                                                       |
@@ -46,8 +47,12 @@ Open a new terminal afterwards so it picks up the new PATH.
 
 [Smart App Control](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003)
 is on by default on many clean Windows 11 installs, and it blocks executables
-that are neither signed nor known to Microsoft. Release binaries aren't
-code-signed yet, so the script signs `ray.exe` locally:
+that are neither signed nor known to Microsoft. Releases will be code-signed
+once signing is set up (see [maintainers.md](maintainers.md#code-signing)).
+After that, the install script and `--self-update` notice the signature and
+do nothing extra.
+
+Until then, the script signs `ray.exe` locally:
 
 - It creates a code-signing certificate, `CN=ray-local-signing`, in your user
   certificate store, with a key that can't be exported.

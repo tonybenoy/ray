@@ -28,8 +28,8 @@ irm https://raw.githubusercontent.com/tonybenoy/ray/main/install.ps1 | iex
 ```
 
 The script installs `ray.exe` into `%USERPROFILE%\.local\bin` and adds that to
-your PATH. It verifies the download's checksum, and signs the binary locally so Smart App
-Control will run it.
+your PATH. It verifies the download's checksum. If the release isn't
+code-signed yet, it also signs it locally so Smart App Control will run it.
 
 With Scoop, run `scoop install https://github.com/tonybenoy/ray/releases/latest/download/ray.json`.
 
@@ -83,7 +83,7 @@ ray --completions powershell | Out-String | Invoke-Expression
 - [Installation](docs/installation.md): installing, Smart App Control, verifying, updating, uninstalling
 - [Troubleshooting](docs/troubleshooting.md)
 - [Contributing](CONTRIBUTING.md): development setup and how the code fits together
-- [Maintaining](docs/maintainers.md): releasing, publishing to package managers
+- [Maintaining](docs/maintainers.md): releasing, code signing, publishing to package managers
 - [Changelog](CHANGELOG.md)
 
 ## License

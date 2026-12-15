@@ -87,7 +87,11 @@ if ($sumAsset) {
 }
 
 # 4. Self-sign so Smart App Control keeps running it (same cert as install.ps1).
-if (-not $NoSign) {
+# Releases signed by a real certificate need no local signature.
+$signed = (Get-AuthenticodeSignature -LiteralPath $tmp).Status -eq 'Valid'
+if ($signed) {
+    Write-Host "    release is code-signed; skipping local signing"
+} elseif (-not $NoSign) {
     Write-Step 'Self-signing for local Smart App Control trust'
     $subject = 'CN=ray-local-signing'
     $cert = Get-ChildItem Cert:\CurrentUser\My |

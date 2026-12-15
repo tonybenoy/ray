@@ -4,6 +4,20 @@ All notable changes to ray. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Code signing with SignPath** in CI. It stays off until
+  `SIGNPATH_ORGANIZATION_ID` is set; see
+  [docs/maintainers.md](docs/maintainers.md#code-signing). Signed releases
+  stop Smart App Control and SmartScreen warnings for everyone.
+
+### Changed
+
+- **Install scripts:** `install.ps1` and `--self-update` skip local signing
+  when a release is already code-signed.
+
 ## [0.4.0] - 2026-12-15
 
 ray now works like pacman and yay, not only as a list of fixed flags.
@@ -97,6 +111,7 @@ ray now works like pacman and yay, not only as a list of fixed flags.
   `-Qi`, `-Si` and `-Qs` mapped to winget. Anything else is passed through to
   winget.
 
+[Unreleased]: https://github.com/tonybenoy/ray/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/tonybenoy/ray/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonybenoy/ray/releases/tag/v0.3.0
 [0.2.0]: https://github.com/tonybenoy/ray/releases/tag/v0.2.0

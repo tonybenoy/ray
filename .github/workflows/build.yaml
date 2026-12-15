@@ -2,6 +2,7 @@ name: Build and Release
 
 # Optional steps switch on with repository variables (Settings > Secrets and
 # variables > Actions), so the workflow runs unchanged until they are set up:
+#   SIGNPATH_ORGANIZATION_ID  + secret SIGNPATH_API_TOKEN  -> code-sign ray.exe
 #   WINGET_PUBLISH=true       + secret WINGET_TOKEN        -> PR each release to winget-pkgs
 #   CHOCO_PUBLISH=true        + secret CHOCO_API_KEY       -> push each release to Chocolatey
 
@@ -18,6 +19,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+      actions: read        # SignPath downloads the unsigned artifact
       id-token: write      # build provenance attestation
       attestations: write
     steps:
@@ -38,6 +40,37 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked
+
+      # --- Code signing (SignPath Foundation: free for open source) ---------
+      - name: Upload unsigned binary for signing
+        id: unsigned
+        if: github.event_name == 'push' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v5
+        with:
+          name: ray-unsigned
+          path: target/release/ray.exe
+
+      - name: Sign with SignPath
+        if: steps.unsigned.outcome == 'success'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ray' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Use signed binary
+        if: steps.unsigned.outcome == 'success'
+        shell: pwsh
+        run: |
+          Copy-Item signed/ray.exe target/release/ray.exe -Force
+          $sig = Get-AuthenticodeSignature target/release/ray.exe
+          if ($sig.Status -ne 'Valid') { throw "Signed binary does not verify: $($sig.Status)" }
+          Write-Host "Signed by $($sig.SignerCertificate.Subject)"
+      # ----------------------------------------------------------------------
 
       - name: Checksum
         shell: pwsh
