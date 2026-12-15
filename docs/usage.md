@@ -15,6 +15,8 @@ ray <command> [...]      passed straight to the package manager
 - [Remove (-R)](#remove--r)
 - [Query (-Q)](#query--q)
 - [Stats (-Ps)](#stats--ps)
+- [Parallel installs and upgrades](#parallel-installs-and-upgrades)
+- [Cleaning up (-Sc, -Yc)](#cleaning-up--sc--yc)
 - [yay-style search and upgrade](#yay-style-search-and-upgrade)
 - [Options](#options)
 - [Passing commands to winget](#passing-commands-to-winget)
@@ -23,7 +25,7 @@ ray <command> [...]      passed straight to the package manager
 
 ## Writing operations
 
-An operation is one upper-case letter (`S`, `R`, `Q` or `P`) followed by
+An operation is one upper-case letter (`S`, `R`, `Q`, `P`, or yay's `Y`) followed by
 lower-case modifiers, as in pacman. Modifiers can come in any order, be split
 into separate words, or be written as long options. These are all the same:
 
@@ -47,14 +49,15 @@ ray -S vim -e --scope user     # winget install vim -e --scope user
 
 With several packages, each gets its own winget command and they all share the
 options: `ray -S git vim --scope user` runs `winget install git --scope user`
-and then `winget install vim --scope user`. With a single package, the
-arguments go through untouched and in order.
+and `winget install vim --scope user`, side by side (see
+[parallel installs](#parallel-installs-and-upgrades)). With a single package,
+the arguments go through untouched and in order.
 
 ## Sync (-S)
 
 | Command               | Runs                                          |
 |-----------------------|-----------------------------------------------|
-| `-S <pkg>...`         | `winget install <pkg>`, once per package      |
+| `-S <pkg>...`         | `winget install <pkg>`, once per package, side by side |
 | `-Ss <term>`          | `winget search <term>`                        |
 | `-Ssq <term>`         | the ids of the search results, one per line   |
 | `-Si <pkg>...`        | `winget show <pkg>`                           |
@@ -64,13 +67,15 @@ arguments go through untouched and in order.
 | `-Syu`, `-Su`         | a full upgrade, after confirming (see below)  |
 | `-Syyu`               | `winget source update`, then a full upgrade   |
 | `-Syu <pkg>...`       | a full upgrade, then the installs             |
+| `-Sc`, `-Scc`         | delete leftover downloaded installers (see [cleaning up](#cleaning-up--sc--yc)) |
 
 A full upgrade lists the pending upgrades and asks
 `Proceed with installation? [Y/n]`. It then runs
-`winget upgrade --all --include-unknown`. `--include-unknown` also upgrades
-programs whose installed version winget can't read, which matches pacman's
-"upgrade everything". If nothing needs upgrading, ray prints
-`there is nothing to do` and skips the upgrade.
+`winget upgrade --id <id> --exact --include-unknown` for each of them, side by
+side (with `--parallel 1`, one `winget upgrade --all --include-unknown`
+instead). `--include-unknown` also upgrades programs whose installed version
+winget can't read, which matches pacman's "upgrade everything". If nothing
+needs upgrading, ray prints `there is nothing to do` and skips the upgrade.
 
 winget refreshes stale sources by itself, so `-Syu` doesn't force a refresh.
 Use `-Syy` (or `-Syyu`) to force one, as you would with pacman.
@@ -152,6 +157,95 @@ each extension in `PATHEXT`. ray exits with 1 if any file has no owner.
 ==> Sources: msstore, winget, winget-font
 ```
 
+## Parallel installs and upgrades
+
+With winget, ray runs up to 4 commands at a time when several packages
+install (`-S a b c`, or several picks in `ray <term>`), download (`-Sw a b`)
+or upgrade (`-Syu`):
+
+```text
+> ray -S jqlang.jq sharkdp.fd sharkdp.bat
+:: Installing 3 packages, 3 at a time...
+ (1/3) jqlang.jq    installed (6s)
+ (2/3) sharkdp.bat  installed (6s)
+ (3/3) sharkdp.fd   installed (6s)
+```
+
+This is safe because winget coordinates itself: every winget process takes a
+machine-wide lock before it runs an installer, so installers still run one at a
+time ("Waiting for another install/uninstall to complete"). What overlaps is
+downloading and checking each installer, which is where most of the time goes
+for large packages. MSIX and Microsoft Store packages skip that lock and also
+install together.
+
+While running side by side, winget can't prompt or show its progress bars, so
+ray runs each command with `--disable-interactivity`, keeps its output out of
+the way, and prints one line per package as it finishes:
+
+- **already up to date** and **not found** are reported and not retried.
+- A package that needs a **licence agreement** accepted (Microsoft Store apps
+  always do, unless you pass `--noconfirm`), or that **failed**, is run again
+  on its own after the rest, the normal way: you see winget's prompt or its
+  error. winget reuses the installer it already downloaded.
+
+One package failing doesn't stop the others. ray exits with the last failing
+package's exit code.
+
+`--parallel <n>` (1 to 16) or the `RAY_PARALLEL` environment variable change
+how many run at once. `--parallel 1` runs one at a time with winget's full
+output, exactly as before. Removals always run one at a time (uninstallers
+take turns anyway), and so do scoop and Chocolatey, which lock themselves.
+
+## Cleaning up (-Sc, -Yc)
+
+### Downloaded installers: -Sc
+
+When an install fails or is cancelled, winget keeps the installer in
+`%TEMP%\WinGet\<Id>.<Version>` to reuse next time. `ray -Sc` lists those
+folders with their sizes and asks before deleting them, like
+`pacman -Sc`. `-Scc` does the same. winget's own `cache` folder there is kept.
+
+With scoop it runs `scoop cache rm *`; with Chocolatey, `choco cache remove`.
+
+ray never touches `C:\ProgramData\Package Cache`. Installers keep copies there
+that Windows needs to repair or uninstall the programs, and deleting them can
+leave programs you can't uninstall.
+
+### Old versions installed side by side: -Yc
+
+Some programs install each new release beside the old one instead of
+replacing it: NVIDIA's Nsight tools are a common case, and after a few updates
+Add/Remove Programs lists several copies. `ray -Yc` (named after yay's cleanup
+operation) finds them and lets you pick which to uninstall:
+
+```text
+> ray -Yc
+:: Old versions installed beside a newer one:
+ 1 NVIDIA Nsight Compute 2025.1.0  2025.1.0   newer: 2026.4.1      1.2 GiB
+ 2 NVIDIA Nsight Compute 2026.3.0  2026.3.0   newer: 2026.4.1      1.3 GiB
+ 3 Python 3.12.4 (64-bit)          3.12.4150.0 newer: 3.13.1150.0  98.0 MiB  (often kept on purpose)
+==> Versions to remove (eg: 1 2 3, 1-3 or ^4): 1 2
+```
+
+- Two entries count as versions of one program when they have the same
+  publisher and the same name once version numbers are removed. `x86` and
+  `x64` builds stay separate. The newest is never listed.
+- **Never listed:** things built to sit side by side, which other programs
+  need by exact version: Visual C++ redistributables, .NET, Windows SDKs,
+  DirectX, WebView2, and anything named a runtime.
+- **Marked "often kept on purpose":** toolkits like CUDA, Python, Java and
+  Visual Studio, where several versions are usually installed deliberately.
+  They're listed, but think before picking them.
+- Selection works as in the search picker; Enter alone removes nothing.
+  `--dry-run` lists the old versions and the commands without asking.
+- Each pick is removed with `winget uninstall --product-code <key> --exact`,
+  which works for programs winget didn't install. If winget can't find one,
+  ray runs the uninstall command the program registered with Windows.
+
+With scoop, `-Yc` runs `scoop cleanup *`, which removes the old versions scoop
+keeps of every app. Chocolatey keeps one version per package, so there's
+nothing to clean.
+
 ## yay-style search and upgrade
 
 As in yay, **`ray` on its own** does a full upgrade (`-Syu`), and
@@ -189,6 +283,7 @@ These work anywhere on the command line.
 | `--noconfirm`       | never prompt: skip the upgrade confirmation, and pass `--accept-package-agreements --accept-source-agreements --disable-interactivity` (each only where winget accepts it) |
 | `--dry-run`         | print the commands instead of running them                |
 | `--backend <name>`  | `winget` (default), `scoop` or `choco`                    |
+| `--parallel <n>`    | run up to `n` winget commands at once (default 4; 1 = one at a time) |
 | `--completions powershell` | print the tab-completion script                    |
 | `--self-update`     | update ray to the latest release                          |
 | `-V`, `-v`, `--version` | print ray's version and the backend's                 |
@@ -199,6 +294,7 @@ Environment variables:
 | Variable       | Effect                                                 |
 |----------------|--------------------------------------------------------|
 | `RAY_BACKEND`  | the default backend; `--backend` overrides it          |
+| `RAY_PARALLEL` | the default for `--parallel`                           |
 | `NO_COLOR`     | turn off colours                                       |
 | `RUST_LOG`     | `RUST_LOG=info` logs what ray runs and why             |
 
@@ -222,6 +318,7 @@ ray --completions powershell | Out-String | Invoke-Expression
 | `ray -S --sc<Tab>`     | winget options (`--scope`) and ray's long options     |
 | `ray -Qo <Tab>`        | file paths                                            |
 | `ray --backend <Tab>`  | `winget`, `scoop`, `choco`                            |
+| `ray -Y<Tab>`          | `-Yc`                                                 |
 
 Completing operations needs PowerShell 7. Windows PowerShell 5.1 never asks a
 completer about words that start with `-`. Package names complete in both.
@@ -243,7 +340,7 @@ ray --info                 # winget --info
 | Code            | Meaning                                                   |
 |-----------------|-----------------------------------------------------------|
 | 0               | success                                                   |
-| winget's code   | a winget command failed; ray stops and exits with winget's code |
+| winget's code   | a winget command failed; ray stops and exits with winget's code. With packages run side by side, ray finishes the others first and exits with the last failure's code |
 | 1               | a ray error (bad arguments, upgrade declined, nothing found, a file with no owner) |
 
 winget's codes are HRESULTs such as `0x8A150014` (no package found). ray prints
@@ -266,13 +363,15 @@ the code in hex; the meanings are listed in winget's
 | `pacman -Qq`, `-Quq`          | `ray -Qq`, `-Quq`                 | prints winget ids                      |
 | `pacman -Qo <file>`           | `ray -Qo <file>`                  | inferred from the location; see above  |
 | `pacman -Sw <pkg>`            | `ray -Sw <pkg>`                   |                                        |
+| `pacman -Sc`, `-Scc`          | `ray -Sc`                         | leftover installers; see above         |
+| `yay -Yc`                     | `ray -Yc`                         | old versions installed side by side    |
+| `ParallelDownloads`           | `--parallel <n>`                  | on by default (4)                      |
 | `yay -Ps`                     | `ray -Ps`                         |                                        |
 | `--noconfirm`                 | `--noconfirm`                     |                                        |
 
 Not supported, because winget has no equivalent:
 
 - `-U`: there are no local package files.
-- `-Sc`, `-Scc`: winget keeps no package cache to clean.
 - `-Ql`, `-Qk`: winget keeps no file lists.
 - `-Qdt`, `-Qm`: no dependency tracking, and every package is "foreign".
 - `-F`, `-D`, `-T`.

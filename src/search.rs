@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::thread;
 
 /// Search, let the user pick, then install the picks.
-pub fn interactive(backend: Backend, terms: &[String], dry_run: bool) -> Result<()> {
+pub fn interactive(backend: Backend, terms: &[String], dry_run: bool, jobs: usize) -> Result<()> {
     // Look up what is installed while the search runs, to mark it like yay.
     let installed = thread::spawn(move || query::names(backend, NameQuery::Installed, &[]));
     let packages = query::search(backend, terms)?;
@@ -41,13 +41,19 @@ pub fn interactive(backend: Backend, terms: &[String], dry_run: bool) -> Result<
         println!(" there is nothing to do");
         return Ok(());
     }
-    let steps: Vec<Step> = picks
+    let commands: Vec<Vec<String>> = picks
         .iter()
         .map(|&n| {
             let p = &packages[n - 1];
-            Step::Exec(backend.install_exact(&p.id, &p.source))
+            backend.install_exact(&p.id, &p.source)
         })
         .collect();
+    // Several picks install side by side with winget, like `ray -S a b`.
+    let steps = if backend == Backend::Winget && jobs > 1 && commands.len() > 1 {
+        vec![Step::Parallel { jobs, commands }]
+    } else {
+        commands.into_iter().map(Step::Exec).collect()
+    };
     exec::run_all(backend, &steps, dry_run)
 }
 

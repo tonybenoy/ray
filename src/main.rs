@@ -1,5 +1,5 @@
-use ray::plan::{plan, Action};
-use ray::{completions, exec, owns, search, self_update, ui, RayError, HELP};
+use ray::plan::{plan, Action, Env};
+use ray::{clean, completions, exec, owns, search, self_update, ui, RayError, HELP};
 use std::process;
 
 fn main() {
@@ -16,7 +16,12 @@ fn main() {
 
 fn run(args: &[String]) -> Result<(), RayError> {
     let env_backend = std::env::var("RAY_BACKEND").ok();
-    match plan(args, env_backend.as_deref())? {
+    let env_parallel = std::env::var("RAY_PARALLEL").ok();
+    let env = Env {
+        backend: env_backend.as_deref(),
+        parallel: env_parallel.as_deref(),
+    };
+    match plan(args, env)? {
         Action::Help => {
             print!("{HELP}");
             Ok(())
@@ -39,7 +44,8 @@ fn run(args: &[String]) -> Result<(), RayError> {
             backend,
             terms,
             dry_run,
-        } => search::interactive(backend, &terms, dry_run),
+            jobs,
+        } => search::interactive(backend, &terms, dry_run, jobs),
         Action::Run {
             backend,
             steps,
@@ -63,5 +69,13 @@ fn run(args: &[String]) -> Result<(), RayError> {
         }
         Action::Stats { backend } => ui::print_stats(backend),
         Action::Owns { paths } => owns::run(&paths),
+        Action::CleanCache {
+            backend,
+            dry_run,
+            noconfirm,
+        } => clean::clean_cache(backend, dry_run, noconfirm),
+        Action::CleanOldVersions { backend, dry_run } => {
+            clean::clean_old_versions(backend, dry_run)
+        }
     }
 }

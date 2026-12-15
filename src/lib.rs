@@ -3,6 +3,7 @@
 use std::{fmt, io};
 
 pub mod backend;
+pub mod clean;
 pub mod completions;
 pub mod exec;
 pub mod owns;
@@ -28,6 +29,13 @@ pub enum RayError {
         command: String,
         code: Option<i32>,
     },
+    /// Some of several packages failed (each already reported); `code` is
+    /// the last failure's exit code.
+    PackagesFailed {
+        failed: usize,
+        total: usize,
+        code: Option<i32>,
+    },
     /// The user answered "no".
     Aborted,
     /// Exit 1 without a message (already reported, or pacman stays silent).
@@ -40,7 +48,8 @@ impl RayError {
     /// failed, so scripts can tell its failures apart.
     pub fn exit_code(&self) -> i32 {
         match self {
-            RayError::ExecutionFailed { code: Some(c), .. } => *c,
+            RayError::ExecutionFailed { code: Some(c), .. }
+            | RayError::PackagesFailed { code: Some(c), .. } => *c,
             _ => 1,
         }
     }
@@ -69,6 +78,9 @@ impl fmt::Display for RayError {
             } => {
                 write!(f, "'{command}' was terminated")
             }
+            RayError::PackagesFailed { failed, total, .. } => {
+                write!(f, "{failed} of {total} packages failed")
+            }
             RayError::Aborted => write!(f, "aborted"),
             RayError::Quiet => Ok(()),
             RayError::Io(err) => write!(f, "{err}"),
@@ -93,13 +105,15 @@ usage:  ray                      upgrade everything (like yay)
         ray <command> [...]      passed straight to the package manager
 
 operations (modifiers combine in any order, e.g. -Syu, -Suy, -S -y -u):
-    -S  <pkg>...       install packages
+    -S  <pkg>...       install packages (several at once)
     -Ss <term>         search the catalogue
     -Si <pkg>...       show package details
     -Sw <pkg>...       download installers only
     -Sy                refresh sources
     -Syu               upgrade all packages, after confirming (-Syyu: refresh first)
     -Syu <pkg>...      upgrade all, then install packages
+    -Sc                delete leftover downloaded installers
+    -Yc                uninstall old versions left beside newer ones (like yay)
     -R  <pkg>...       uninstall packages (-Rs accepted; no dependency tracking)
     -Rn <pkg>...       uninstall and purge package files
     -Q  [term]         list installed packages (-Qe accepted)
@@ -112,12 +126,14 @@ operations (modifiers combine in any order, e.g. -Syu, -Suy, -S -y -u):
 
 long forms: --sync --remove --query --show --refresh --sysupgrade --search
             --info --quiet --downloadonly --nosave --recursive --upgrades
-            --explicit --owns --stats --needed
+            --explicit --owns --stats --needed --clean
 
 options:
     --noconfirm        accept agreements and never prompt
     --dry-run          print the commands instead of running them
     --backend <name>   winget (default), scoop or choco; or set RAY_BACKEND
+    --parallel <n>     winget commands to run at once (default 4, 1 = one at a
+                       time); or set RAY_PARALLEL
     --completions powershell
                        print a completion script for your $PROFILE
     --self-update      update ray to the latest release

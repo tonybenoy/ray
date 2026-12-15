@@ -20,7 +20,9 @@ Valid names are `winget`, `scoop`, and `choco` (or `chocolatey`).
 | `-Si`, `-Qi <pkg>` | `show <pkg>`                        | `info <pkg>`          | `info <pkg>`                |
 | `-Sw <pkg>`        | `download <pkg>`                    | `download <pkg>`      | not available               |
 | `-Sy`              | `source update`                     | `update`              | nothing (no local cache)    |
-| `-Syu`             | `upgrade --all --include-unknown`   | `update *`            | `upgrade all`               |
+| `-Syu`             | `upgrade --id <id> --exact --include-unknown` per package, side by side (`upgrade --all --include-unknown` with `--parallel 1`) | `update *` | `upgrade all` |
+| `-Sc`              | deletes `%TEMP%\WinGet\<package>` folders | `cache rm *`  | `cache remove`              |
+| `-Yc`              | finds old side-by-side versions, uninstalls the picks | `cleanup *` | not needed (one version per package) |
 | `-R <pkg>`         | `uninstall <pkg>`                   | `uninstall <pkg>`     | `uninstall <pkg>`           |
 | `-Rn <pkg>`        | `uninstall --purge <pkg>`           | `uninstall --purge <pkg>` | `uninstall <pkg>`       |
 | `-Q [term]`        | `list [term]`                       | `list [term]`         | `list [term]`               |
@@ -40,6 +42,10 @@ Everything else works the same way with every backend:
 
 ## Notes
 
+- **Parallel installs** are winget only. scoop and Chocolatey run one command
+  at a time whatever `--parallel` says, since they lock against concurrent
+  runs. For faster scoop downloads, use its own aria2 support:
+  `scoop install aria2`, then `scoop config aria2-enabled true`.
 - **Chocolatey** needs an elevated shell for most changes. ray doesn't elevate
   for you; run it from an administrator terminal, or use `sudo` on Windows 11
   24H2 and later.

@@ -3,7 +3,7 @@
 //! asks winget (`winget complete`) for package names and options.
 
 use crate::backend::Backend;
-use crate::plan::{plan, Action, Step};
+use crate::plan::{plan, Action, Env, Step};
 use crate::{exec, RayError, Result};
 
 const POWERSHELL: &str = r#"# ray completion for PowerShell. Add to your profile:
@@ -36,6 +36,8 @@ const FIRST: &[&str] = &[
     "-Qu",
     "-Qq",
     "-Qo",
+    "-Sc",
+    "-Yc",
     "-Ps",
     "--sync",
     "--remove",
@@ -47,6 +49,7 @@ const FIRST: &[&str] = &[
     "--completions",
     "--dry-run",
     "--backend",
+    "--parallel",
 ];
 
 /// Long options offered after an operation.
@@ -65,7 +68,9 @@ const LONG: &[&str] = &[
     "--explicit",
     "--owns",
     "--stats",
+    "--clean",
     "--dry-run",
+    "--parallel",
 ];
 
 pub fn script(shell: &str) -> Result<&'static str> {
@@ -148,6 +153,10 @@ fn candidates(
     while let Some(w) = iter.next() {
         match w.as_str() {
             "--dry-run" => {}
+            "--parallel" => {
+                iter.next();
+            }
+            _ if w.starts_with("--parallel=") => {}
             "--backend" => {
                 if let Some(b) = iter.next().and_then(|b| Backend::from_name(&b).ok()) {
                     backend = b;
@@ -181,10 +190,10 @@ fn candidates(
 
     // Which winget command this is: plan it with a stand-in package name.
     let probe = vec![first.clone(), "ray-completion-probe".into()];
-    let winget_prefix = match plan(&probe, None) {
+    let winget_prefix = match plan(&probe, Env::default()) {
         Ok(Action::Run { steps, .. }) => steps.iter().rev().find_map(|s| match s {
             Step::Exec(args) => Some(args[..args.len() - 1].to_vec()),
-            Step::ConfirmUpgrade => None,
+            _ => None,
         }),
         // -Qo completes file paths: return nothing so the shell falls back to files.
         Ok(Action::Owns { .. }) => return Ok(Vec::new()),

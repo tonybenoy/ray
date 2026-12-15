@@ -4,10 +4,33 @@ All notable changes to ray. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.4.1] - 2026-12-15
+## [0.5.0] - 2026-12-15
+
+### Added
+
+- **Parallel installs and upgrades.** With winget, `-S a b c`, several picks
+  in the `ray <term>` picker, `-Sw a b` and `-Syu` run up to 4 winget commands
+  at once, so downloads overlap; winget still makes installers take turns.
+  ray prints one line per package as each finishes. A package that fails or
+  needs an agreement accepted is run again on its own afterwards, the normal
+  interactive way. `--parallel <n>` or `RAY_PARALLEL` sets how many run at
+  once; `--parallel 1` runs one at a time, as before.
+- **`-Yc`**, after yay's cleanup: finds old versions of a program installed
+  beside a newer one (NVIDIA Nsight tools, for example), lists them with their
+  sizes and uninstalls the ones you pick. Runtimes built to coexist (Visual C++,
+  .NET, Windows SDKs) are never listed; toolkits such as CUDA and Python are
+  marked as often kept on purpose. With scoop it runs `scoop cleanup *`.
+- **`-Sc`** (and `-Scc`): deletes the installers winget leaves in
+  `%TEMP%\WinGet` after failed or cancelled installs, after asking. With scoop
+  and Chocolatey it runs their cache cleanup.
 
 ### Changed
 
+- `-Syu` with winget upgrades each pending package with its own
+  `winget upgrade --id <id> --exact`, side by side, instead of one
+  `winget upgrade --all`. The packages are the ones the confirmation listed.
+- With several packages, one failing no longer stops the rest: ray finishes
+  them all and exits with the last failure's code.
 - `ray -v` now prints ray's version, like `-V`, instead of passing `-v` to
   winget. Both also print the backend's version, as `yay -V` prints libalpm's.
 
@@ -104,7 +127,7 @@ ray now works like pacman and yay, not only as a list of fixed flags.
   `-Qi`, `-Si` and `-Qs` mapped to winget. Anything else is passed through to
   winget.
 
-[0.4.1]: https://github.com/tonybenoy/ray/compare/v0.4.0...v0.4.1
+[0.5.0]: https://github.com/tonybenoy/ray/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/tonybenoy/ray/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tonybenoy/ray/releases/tag/v0.3.0
 [0.2.0]: https://github.com/tonybenoy/ray/releases/tag/v0.2.0

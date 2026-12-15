@@ -24,12 +24,14 @@ without changing anything.
 main.rs         reads arguments, calls plan(), runs the Action
 plan.rs         pure: command line -> Action (operations, modifiers, global options)
 backend.rs      pure: backend-neutral Task -> winget / scoop / choco command line
-exec.rs         runs the package manager (streamed, or captured for parsing)
+exec.rs         runs the package manager (streamed, captured for parsing, or
+                several side by side for --parallel)
 query.rs        asks the package manager questions and parses the answers
 table.rs        pure: parses winget's fixed-width tables, scoop's tables, choco's -r output
 ui.rs           pacman-style output: progress lines, prompts, -Qq, -Ps
 search.rs       the yay-style picker (ray <term>)
 owns.rs         -Qo
+clean.rs        -Sc and -Yc (old side-by-side versions, from the registry)
 completions.rs  the PowerShell completion script and `ray __complete`
 self_update.rs  --self-update (runs the embedded self-update.ps1)
 ```

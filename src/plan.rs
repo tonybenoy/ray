@@ -29,6 +29,7 @@ pub enum Action {
         backend: Backend,
         terms: Vec<String>,
         dry_run: bool,
+        jobs: usize,
     },
     /// Run these steps in order, stopping at the first failure.
     Run {
@@ -51,6 +52,17 @@ pub enum Action {
     Owns {
         paths: Vec<String>,
     },
+    /// `-Sc`: remove downloaded installers.
+    CleanCache {
+        backend: Backend,
+        dry_run: bool,
+        noconfirm: bool,
+    },
+    /// `-Yc`: uninstall old versions left beside newer ones.
+    CleanOldVersions {
+        backend: Backend,
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,6 +72,29 @@ pub enum Step {
     /// Show the pending upgrades and ask before the next step (pacman's
     /// "Proceed with installation? [Y/n]").
     ConfirmUpgrade,
+    /// Run these commands at the same time, at most `jobs` at once. winget
+    /// downloads concurrently and makes the installers take turns itself.
+    Parallel {
+        jobs: usize,
+        commands: Vec<Vec<String>>,
+    },
+    /// Upgrade each pending package with its own `upgrade --id <id> --exact
+    /// <options>`, `jobs` at once: the parallel form of `upgrade --all`.
+    UpgradeEach { jobs: usize, options: Vec<String> },
+}
+
+/// How many winget commands run at once unless `--parallel` or `RAY_PARALLEL`
+/// says otherwise.
+pub const DEFAULT_JOBS: usize = 4;
+const MAX_JOBS: usize = 16;
+
+/// The environment variables ray reads, passed in so planning stays pure.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Env<'a> {
+    /// `RAY_BACKEND`
+    pub backend: Option<&'a str>,
+    /// `RAY_PARALLEL`
+    pub parallel: Option<&'a str>,
 }
 
 /// winget options that take a value, so the value is not mistaken for a package
@@ -103,8 +138,8 @@ const VALUE_OPTIONS: &[&str] = &[
 ];
 
 /// Parse ray's arguments (program name excluded) into an [`Action`].
-/// `env_backend` is the value of `RAY_BACKEND`, if set.
-pub fn plan(args: &[String], env_backend: Option<&str>) -> Result<Action> {
+/// `env` holds the environment variables ray reads.
+pub fn plan(args: &[String], env: Env) -> Result<Action> {
     if args.first().map(String::as_str) == Some("__complete") {
         let position = args
             .get(1)
@@ -116,14 +151,20 @@ pub fn plan(args: &[String], env_backend: Option<&str>) -> Result<Action> {
         });
     }
 
-    let globals = Globals::strip(args, env_backend)?;
-    let (args, dry_run, backend) = (globals.args, globals.dry_run, globals.backend);
+    let globals = Globals::strip(args, env)?;
+    let (args, dry_run, backend, jobs) =
+        (globals.args, globals.dry_run, globals.backend, globals.jobs);
 
     let Some(first) = args.first() else {
         // `ray` alone upgrades everything, like `yay`.
         return Ok(Action::Run {
             backend,
-            steps: steps(backend, vec![Task::UpgradeAll { args: vec![] }], false)?,
+            steps: steps(
+                backend,
+                vec![Task::UpgradeAll { args: vec![] }],
+                false,
+                jobs,
+            )?,
             dry_run,
         });
     };
@@ -141,7 +182,7 @@ pub fn plan(args: &[String], env_backend: Option<&str>) -> Result<Action> {
     }
 
     match Operation::parse(&args)? {
-        Some((op, used)) => op.action(backend, &args[used..], dry_run),
+        Some((op, used)) => op.action(backend, &args[used..], dry_run, jobs),
         None if backend.is_passthrough(first) => Ok(Action::Run {
             backend,
             // Not a pacman operation: hand the command line to the backend untouched.
@@ -153,6 +194,7 @@ pub fn plan(args: &[String], env_backend: Option<&str>) -> Result<Action> {
             backend,
             terms: args,
             dry_run,
+            jobs,
         }),
     }
 }
@@ -162,15 +204,29 @@ struct Globals {
     args: Vec<String>,
     dry_run: bool,
     backend: Backend,
+    jobs: usize,
+}
+
+fn parse_jobs(value: &str) -> Result<usize> {
+    match value.trim().parse::<usize>() {
+        Ok(n) if (1..=MAX_JOBS).contains(&n) => Ok(n),
+        _ => Err(RayError::InvalidArguments(format!(
+            "--parallel needs a number from 1 to {MAX_JOBS} (1 runs one at a time), not '{value}'"
+        ))),
+    }
 }
 
 impl Globals {
-    fn strip(args: &[String], env_backend: Option<&str>) -> Result<Globals> {
+    fn strip(args: &[String], env: Env) -> Result<Globals> {
         let mut out = Vec::new();
         let mut dry_run = false;
-        let mut backend = match env_backend.filter(|b| !b.is_empty()) {
+        let mut backend = match env.backend.filter(|b| !b.is_empty()) {
             Some(name) => Backend::from_name(name)?,
             None => Backend::default(),
+        };
+        let mut jobs = match env.parallel.filter(|p| !p.is_empty()) {
+            Some(n) => parse_jobs(n)?,
+            None => DEFAULT_JOBS,
         };
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
@@ -183,6 +239,10 @@ impl Globals {
                 backend = Backend::from_name(name)?;
             } else if let Some(name) = arg.strip_prefix("--backend=") {
                 backend = Backend::from_name(name)?;
+            } else if arg == "--parallel" {
+                jobs = parse_jobs(iter.next().map(String::as_str).unwrap_or(""))?;
+            } else if let Some(n) = arg.strip_prefix("--parallel=") {
+                jobs = parse_jobs(n)?;
             } else {
                 out.push(arg.clone());
             }
@@ -191,6 +251,7 @@ impl Globals {
             args: out,
             dry_run,
             backend,
+            jobs,
         })
     }
 }
@@ -311,19 +372,23 @@ struct Operation {
     download: bool,
     quiet: bool,
     owns: bool,
+    clean: bool,
     noconfirm: bool,
 }
 
 /// Modifiers each operation accepts. Some have no counterpart and are accepted
 /// as no-ops so muscle memory works: `-Rs` (no dependency tracking) and `-Qe`
 /// (everything installed counts as explicit).
+///
+/// `-Y` is yay's own operation; ray supports its cleanup, `-Yc`.
 fn is_modifier(op: char, m: char) -> bool {
     matches!(
         (op, m),
-        ('S', 'y' | 'u' | 's' | 'i' | 'w' | 'q')
+        ('S', 'y' | 'u' | 's' | 'i' | 'w' | 'q' | 'c')
             | ('R', 'n' | 's')
             | ('Q', 'u' | 's' | 'i' | 'e' | 'q' | 'o')
             | ('P', 's')
+            | ('Y', 'c')
     )
 }
 
@@ -346,7 +411,7 @@ impl Operation {
         } else if let Some(short) = first.strip_prefix('-') {
             let mut chars = short.chars();
             match chars.next() {
-                Some(c @ ('S' | 'R' | 'Q' | 'P')) => {
+                Some(c @ ('S' | 'R' | 'Q' | 'P' | 'Y')) => {
                     parsed.op = c;
                     for m in chars {
                         parsed.modifier(m, first)?;
@@ -389,6 +454,7 @@ impl Operation {
                 ('S', "--needed") => None, // installs already skip installed packages
                 ('S', "--refresh") => Some('y'),
                 ('S', "--downloadonly") => Some('w'),
+                ('S' | 'Y', "--clean") => Some('c'),
                 ('S' | 'Q', "--sysupgrade" | "--upgrades") => Some('u'),
                 ('S' | 'Q', "--search") => Some('s'),
                 ('S' | 'Q', "--info") => Some('i'),
@@ -424,13 +490,14 @@ impl Operation {
             parsed.info,
             parsed.download,
             parsed.owns,
+            parsed.clean,
         ]
         .iter()
         .filter(|b| **b)
         .count();
-        if modes > 1 {
+        if modes > 1 || (parsed.clean && parsed.refresh > 0) {
             return Err(RayError::InvalidArguments(format!(
-                "'{}': combine at most one of u, s, i, w and o",
+                "'{}': combine at most one of u, s, i, w, o and c",
                 args[..used].join(" ")
             )));
         }
@@ -453,18 +520,48 @@ impl Operation {
             'w' => self.download = true,
             'q' => self.quiet = true,
             'o' => self.owns = true,
-            _ => {} // accepted no-ops: -Rs, -Qe
+            'c' => self.clean = true, // -Scc cleans the same as -Sc
+            _ => {}                   // accepted no-ops: -Rs, -Qe
         }
         Ok(())
     }
 
-    fn action(&self, backend: Backend, rest: &[String], dry_run: bool) -> Result<Action> {
+    fn action(
+        &self,
+        backend: Backend,
+        rest: &[String],
+        dry_run: bool,
+        jobs: usize,
+    ) -> Result<Action> {
         let noconfirm = self.noconfirm || rest.iter().any(|a| a == "--noconfirm");
         let rest: Vec<String> = rest
             .iter()
             .filter(|a| *a != "--noconfirm")
             .cloned()
             .collect();
+
+        if self.op == 'Y' || self.clean {
+            let what = if self.op == 'Y' { "-Yc" } else { "-Sc" };
+            if !self.clean {
+                return Err(RayError::InvalidArguments(
+                    "-Y: did you mean -Yc (remove old versions)?".into(),
+                ));
+            }
+            if !rest.is_empty() {
+                return Err(RayError::InvalidArguments(format!(
+                    "{what} takes no package names"
+                )));
+            }
+            return Ok(if self.op == 'Y' {
+                Action::CleanOldVersions { backend, dry_run }
+            } else {
+                Action::CleanCache {
+                    backend,
+                    dry_run,
+                    noconfirm,
+                }
+            });
+        }
 
         if self.op == 'P' {
             return if self.search {
@@ -549,7 +646,7 @@ impl Operation {
         };
         Ok(Action::Run {
             backend,
-            steps: steps(backend, tasks, noconfirm)?,
+            steps: steps(backend, tasks, noconfirm, jobs)?,
             dry_run,
         })
     }
@@ -557,25 +654,66 @@ impl Operation {
 
 /// Turn tasks into backend command lines, with a confirmation before a full
 /// upgrade unless `--noconfirm` was given.
-fn steps(backend: Backend, tasks: Vec<Task>, noconfirm: bool) -> Result<Vec<Step>> {
+///
+/// With winget and `jobs` > 1, installs and downloads of several packages run
+/// side by side, and a full upgrade becomes one upgrade per package, also side
+/// by side. scoop and Chocolatey always run one command at a time.
+fn steps(backend: Backend, tasks: Vec<Task>, noconfirm: bool, jobs: usize) -> Result<Vec<Step>> {
+    let parallel = backend == Backend::Winget && jobs > 1;
     let mut steps = Vec::new();
+    // Consecutive installs (or downloads) that may run together.
+    let mut batch: Vec<Vec<String>> = Vec::new();
+    let mut batch_kind = "";
+    let flush = |steps: &mut Vec<Step>, batch: &mut Vec<Vec<String>>| match batch.len() {
+        0 => {}
+        1 => steps.push(Step::Exec(batch.pop().unwrap_or_default())),
+        _ => steps.push(Step::Parallel {
+            jobs,
+            commands: std::mem::take(batch),
+        }),
+    };
+
     for task in &tasks {
         if let Some(what) = task.needs_target() {
             return Err(RayError::InvalidArguments(format!(
                 "{what} needs a package name or search term"
             )));
         }
+        let kind = match task {
+            Task::Install { .. } if parallel => "install",
+            Task::Download { .. } if parallel => "download",
+            _ => "",
+        };
+        if kind != batch_kind {
+            flush(&mut steps, &mut batch);
+            batch_kind = kind;
+        }
         if matches!(task, Task::UpgradeAll { .. }) && !noconfirm {
             steps.push(Step::ConfirmUpgrade);
+        }
+        if let (true, Task::UpgradeAll { args }) = (parallel, task) {
+            let mut options = vec!["--include-unknown".to_string()];
+            options.extend(args.iter().cloned());
+            if noconfirm {
+                let extra = backend.noconfirm_options(&["upgrade".to_string()]);
+                options.extend(extra.iter().map(|s| s.to_string()));
+            }
+            steps.push(Step::UpgradeEach { jobs, options });
+            continue;
         }
         if let Some(mut cmd) = backend.command(task)? {
             if noconfirm {
                 let extra = backend.noconfirm_options(&cmd);
                 cmd.extend(extra.iter().map(|s| s.to_string()));
             }
-            steps.push(Step::Exec(cmd));
+            if kind.is_empty() {
+                steps.push(Step::Exec(cmd));
+            } else {
+                batch.push(cmd);
+            }
         }
     }
+    flush(&mut steps, &mut batch);
     Ok(steps)
 }
 
@@ -624,19 +762,38 @@ mod tests {
         line.split_whitespace().map(String::from).collect()
     }
 
-    /// Steps as strings; a confirmation shows as "<confirm>".
-    fn steps_of(line: &str) -> Result<Vec<String>> {
-        match plan(&args(line), None)? {
+    fn env() -> Env<'static> {
+        Env::default()
+    }
+
+    /// Steps as strings: a confirmation shows as "<confirm>", commands run
+    /// side by side as "& <command>", and a per-package upgrade as
+    /// "upgrade each <options>".
+    fn steps_in(line: &str, env: Env) -> Result<Vec<String>> {
+        match plan(&args(line), env)? {
             Action::Run { steps, .. } => Ok(steps
                 .iter()
-                .map(|s| match s {
-                    Step::Exec(a) => a.join(" "),
-                    Step::ConfirmUpgrade => "<confirm>".into(),
+                .flat_map(|s| match s {
+                    Step::Exec(a) => vec![a.join(" ")],
+                    Step::ConfirmUpgrade => vec!["<confirm>".into()],
+                    Step::Parallel { commands, .. } => commands
+                        .iter()
+                        .map(|c| format!("& {}", c.join(" ")))
+                        .collect(),
+                    Step::UpgradeEach { options, .. } => {
+                        vec![format!("upgrade each {}", options.join(" "))]
+                    }
                 })
                 .collect()),
             other => panic!("expected Run, got {other:?}"),
         }
     }
+
+    fn steps_of(line: &str) -> Result<Vec<String>> {
+        steps_in(line, env())
+    }
+
+    const UP: &str = "upgrade each --include-unknown";
 
     /// Commands only, ignoring confirmations.
     fn ok(line: &str) -> Vec<String> {
@@ -651,21 +808,14 @@ mod tests {
 
     #[test]
     fn bare_ray_upgrades_like_yay() {
-        assert_eq!(
-            steps_of("").unwrap(),
-            ["<confirm>", "upgrade --all --include-unknown"]
-        );
+        assert_eq!(steps_of("").unwrap(), ["<confirm>", UP]);
     }
 
     #[test]
     fn upgrades_confirm_unless_noconfirm() {
         assert_eq!(
             steps_of("-Syyu").unwrap(),
-            [
-                "source update",
-                "<confirm>",
-                "upgrade --all --include-unknown"
-            ]
+            ["source update", "<confirm>", UP]
         );
         assert!(!steps_of("-Syu --noconfirm")
             .unwrap()
@@ -678,18 +828,19 @@ mod tests {
     #[test]
     fn bare_term_is_interactive_like_yay() {
         assert_eq!(
-            plan(&args("fire fox"), None).unwrap(),
+            plan(&args("fire fox"), env()).unwrap(),
             Action::Interactive {
                 backend: Backend::Winget,
                 terms: args("fire fox"),
-                dry_run: false
+                dry_run: false,
+                jobs: DEFAULT_JOBS,
             }
         );
     }
 
     #[test]
     fn separate_and_long_modifiers() {
-        let up = "upgrade --all --include-unknown";
+        let up = UP;
         assert_eq!(ok("-S -y -u"), [up]);
         assert_eq!(ok("-S -yu"), [up]);
         assert_eq!(ok("-Sy -u"), [up]);
@@ -720,7 +871,7 @@ mod tests {
 
     #[test]
     fn meta_actions() {
-        let p = |l: &str| plan(&args(l), None).unwrap();
+        let p = |l: &str| plan(&args(l), env()).unwrap();
         assert_eq!(p("-h"), Action::Help);
         let version = Action::Version {
             backend: Backend::Winget,
@@ -759,7 +910,8 @@ mod tests {
     #[test]
     fn install_and_remove() {
         assert_eq!(ok("-S vim"), ["install vim"]);
-        assert_eq!(ok("-S a b"), ["install a", "install b"]);
+        assert_eq!(ok("-S a b"), ["& install a", "& install b"]);
+        // Uninstalls gain nothing from running together: one at a time.
         assert_eq!(ok("-R vim"), ["uninstall vim"]);
         assert_eq!(ok("-Rns vim"), ["uninstall --purge vim"]);
         assert_eq!(
@@ -773,7 +925,7 @@ mod tests {
     fn options_are_shared_across_packages() {
         assert_eq!(
             ok("-S a --scope user b -e"),
-            ["install a --scope user -e", "install b --scope user -e"]
+            ["& install a --scope user -e", "& install b --scope user -e"]
         );
         // A single package keeps the user's order untouched.
         assert_eq!(ok("-S --id Git.Git -e"), ["install --id Git.Git -e"]);
@@ -781,7 +933,7 @@ mod tests {
 
     #[test]
     fn upgrades_any_modifier_order() {
-        let up = "upgrade --all --include-unknown";
+        let up = UP;
         assert_eq!(ok("-Syu"), [up]);
         assert_eq!(ok("-Suy"), [up]);
         assert_eq!(ok("-Su"), [up]);
@@ -804,7 +956,7 @@ mod tests {
 
     #[test]
     fn quiet_owns_and_stats() {
-        let p = |l: &str| plan(&args(l), None).unwrap();
+        let p = |l: &str| plan(&args(l), env()).unwrap();
         let names = |query, a: &str| Action::Names {
             backend: Backend::Winget,
             query,
@@ -834,7 +986,7 @@ mod tests {
             }
         );
         for bad in ["-Sq vim", "-Ssq", "-Qo", "-P", "-Qiq git"] {
-            assert!(plan(&args(bad), None).is_err(), "{bad} should be rejected");
+            assert!(plan(&args(bad), env()).is_err(), "{bad} should be rejected");
         }
     }
 
@@ -857,7 +1009,12 @@ mod tests {
     #[test]
     fn unsupported_modifiers_are_rejected() {
         for line in [
-            "-Sc",
+            "-Sc vim",
+            "-Syc",
+            "-Scu",
+            "-Y",
+            "-Ycs",
+            "-Yc vim",
             "-Qk",
             "-Ql",
             "-Qdt",
@@ -885,7 +1042,7 @@ mod tests {
             ok("-Syyu --noconfirm"),
             [
                 "source update --disable-interactivity",
-                "upgrade --all --include-unknown --accept-package-agreements --accept-source-agreements --disable-interactivity",
+                "upgrade each --include-unknown --accept-package-agreements --accept-source-agreements --disable-interactivity",
             ]
         );
         assert_eq!(ok("--backend choco -S git --noconfirm"), ["install git -y"]);
@@ -904,16 +1061,32 @@ mod tests {
             ["bucket add extras"]
         );
         // RAY_BACKEND picks the default; --backend overrides it.
-        match plan(&args("-S git"), Some("choco")).unwrap() {
+        match plan(
+            &args("-S git"),
+            Env {
+                backend: Some("choco"),
+                ..env()
+            },
+        )
+        .unwrap()
+        {
             Action::Run { backend, .. } => assert_eq!(backend, Backend::Choco),
             other => panic!("{other:?}"),
         }
-        match plan(&args("--backend winget -S git"), Some("choco")).unwrap() {
+        match plan(
+            &args("--backend winget -S git"),
+            Env {
+                backend: Some("choco"),
+                ..env()
+            },
+        )
+        .unwrap()
+        {
             Action::Run { backend, .. } => assert_eq!(backend, Backend::Winget),
             other => panic!("{other:?}"),
         }
-        assert!(plan(&args("--backend apt -S git"), None).is_err());
-        assert!(plan(&args("--backend"), None).is_err());
+        assert!(plan(&args("--backend apt -S git"), env()).is_err());
+        assert!(plan(&args("--backend"), env()).is_err());
     }
 
     #[test]
@@ -923,10 +1096,87 @@ mod tests {
         assert_eq!(ok("--info"), ["--info"]);
         assert_eq!(ok("-?"), ["-?"]);
         assert_eq!(
-            plan(&args("--dry-run -S vim"), None).unwrap(),
+            plan(&args("--dry-run -S vim"), env()).unwrap(),
             Action::Run {
                 backend: Backend::Winget,
                 steps: vec![Step::Exec(args("install vim"))],
+                dry_run: true
+            }
+        );
+    }
+
+    #[test]
+    fn parallel_jobs() {
+        let one = Env {
+            parallel: Some("1"),
+            ..env()
+        };
+        // One at a time: the plain winget commands, as before.
+        assert_eq!(
+            steps_in("-Syu a b", one).unwrap(),
+            [
+                "<confirm>",
+                "upgrade --all --include-unknown",
+                "install a",
+                "install b"
+            ]
+        );
+        assert_eq!(ok("--parallel 1 -S a b"), ["install a", "install b"]);
+        assert_eq!(ok("--parallel=1 -Syu"), ["upgrade --all --include-unknown"]);
+        // --parallel overrides RAY_PARALLEL.
+        assert_eq!(
+            steps_in("--parallel 3 -S a b", one).unwrap(),
+            ["& install a", "& install b"]
+        );
+        // Upgrades first, then the new packages, each group side by side.
+        assert_eq!(ok("-Syu a b"), [UP, "& install a", "& install b"]);
+        assert_eq!(ok("-Sw a b"), ["& download a", "& download b"]);
+        match plan(&args("--parallel 6 -S a b"), env()).unwrap() {
+            Action::Run { steps, .. } => {
+                assert!(matches!(steps[0], Step::Parallel { jobs: 6, .. }))
+            }
+            other => panic!("{other:?}"),
+        }
+        // scoop and choco always run one at a time.
+        assert_eq!(ok("--backend scoop -S a b"), ["install a", "install b"]);
+        assert_eq!(ok("--backend choco -Syu"), ["upgrade all"]);
+        for bad in [
+            "--parallel 0 -S a",
+            "--parallel x -S a",
+            "--parallel",
+            "--parallel 99 -Syu",
+        ] {
+            assert!(plan(&args(bad), env()).is_err(), "{bad} should be rejected");
+        }
+        let bad_env = Env {
+            parallel: Some("lots"),
+            ..env()
+        };
+        assert!(plan(&args("-Syu"), bad_env).is_err());
+    }
+
+    #[test]
+    fn cleaning() {
+        let p = |l: &str| plan(&args(l), env()).unwrap();
+        let cache = |noconfirm| Action::CleanCache {
+            backend: Backend::Winget,
+            dry_run: false,
+            noconfirm,
+        };
+        assert_eq!(p("-Sc"), cache(false));
+        assert_eq!(p("-Scc"), cache(false));
+        assert_eq!(p("-S --clean"), cache(false));
+        assert_eq!(p("-Sc --noconfirm"), cache(true));
+        let old = Action::CleanOldVersions {
+            backend: Backend::Winget,
+            dry_run: false,
+        };
+        assert_eq!(p("-Yc"), old);
+        assert_eq!(p("-Y --clean"), old);
+        assert_eq!(
+            p("--dry-run -Yc --backend scoop"),
+            Action::CleanOldVersions {
+                backend: Backend::Scoop,
                 dry_run: true
             }
         );

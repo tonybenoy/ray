@@ -2,7 +2,8 @@
 
 use crate::backend::{Backend, NameQuery};
 use crate::exec::{color_stderr, color_stdout};
-use crate::{query, RayError, Result};
+use crate::query::{self, Upgrade};
+use crate::{RayError, Result};
 use std::io::{self, BufRead, Write};
 
 const BOLD: &str = "\x1b[1m";
@@ -17,6 +18,15 @@ pub fn progress(msg: &str) {
         eprintln!("{BLUE}::{RESET} {BOLD}{msg}{RESET}");
     } else {
         eprintln!(":: {msg}");
+    }
+}
+
+/// An indented status line on stderr, such as ` (2/5) Git.Git  installed`.
+pub fn status(counter: &str, msg: &str) {
+    if color_stderr() {
+        eprintln!(" {GREEN}{counter}{RESET} {msg}");
+    } else {
+        eprintln!(" {counter} {msg}");
     }
 }
 
@@ -36,7 +46,7 @@ pub fn read_line() -> Result<Option<String>> {
 }
 
 /// Ask a yes/no question on stdout; Enter (or end of input) means yes, as in pacman.
-fn ask_yes(question: &str) -> Result<bool> {
+pub fn ask_yes(question: &str) -> Result<bool> {
     if color_stdout() {
         print!("{BLUE}::{RESET} {BOLD}{question} [Y/n]{RESET} ");
     } else {
@@ -51,13 +61,14 @@ fn ask_yes(question: &str) -> Result<bool> {
 }
 
 /// Before a full upgrade: list what would change and ask, like pacman.
-/// Returns whether to go ahead; `false` when there is nothing to upgrade.
-pub fn confirm_upgrade(backend: Backend) -> Result<bool> {
+/// Returns the upgrades to go ahead with: none when there is nothing to do,
+/// and [`RayError::Aborted`] when the answer is no.
+pub fn confirm_upgrade(backend: Backend) -> Result<Vec<Upgrade>> {
     progress("Starting full system upgrade...");
     let upgrades = query::upgrades(backend)?;
     if upgrades.is_empty() {
         println!(" there is nothing to do");
-        return Ok(false);
+        return Ok(upgrades);
     }
     let width = upgrades.iter().map(|u| u.id.len()).max().unwrap_or(0);
     let color = color_stdout();
@@ -81,7 +92,7 @@ pub fn confirm_upgrade(backend: Backend) -> Result<bool> {
     }
     println!();
     if ask_yes("Proceed with installation?")? {
-        Ok(true)
+        Ok(upgrades)
     } else {
         Err(RayError::Aborted)
     }

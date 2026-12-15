@@ -8,8 +8,9 @@ so coming from Arch you can keep typing `-Syu`. It can drive
 ```powershell
 ray                  # upgrade everything (after showing what, and asking), like yay
 ray neovim           # search, pick by number, install, like `yay neovim`
-ray -S git vim       # install
+ray -S git vim       # install (side by side, so downloads overlap)
 ray -Rns git         # uninstall and purge
+ray -Yc              # remove old versions left beside newer ones, like yay -Yc
 ray -Ss ripgrep      # search
 ray -Qu              # what has updates?
 ray -Qo nvim         # which package owns this command?
@@ -42,12 +43,14 @@ building from source and uninstalling. To update later, run `ray --self-update`.
 |------------------------|-------------------------------------------------|
 | `ray`                  | full upgrade, after confirming (like yay)       |
 | `ray <term>`           | search, pick by number, install (like yay)      |
-| `-S <pkg>...`          | install                                         |
+| `-S <pkg>...`          | install, several at once                        |
 | `-Ss <term>`           | search                                          |
 | `-Si`, `-Qi <pkg>`     | package details                                 |
 | `-Sw <pkg>...`         | download the installer only                     |
 | `-Sy`                  | refresh sources                                 |
 | `-Syu` / `-Syyu`       | full upgrade, after confirming / refresh first  |
+| `-Sc`                  | delete leftover downloaded installers           |
+| `-Yc`                  | uninstall old versions left beside newer ones   |
 | `-R <pkg>...`          | uninstall                                       |
 | `-Rn`, `-Rns <pkg>...` | uninstall and purge files                       |
 | `-Q [term]`, `-Qs`     | list installed packages                         |
@@ -57,6 +60,7 @@ building from source and uninstalling. To update later, run `ray --self-update`.
 | `-Ps`                  | stats                                           |
 | `--noconfirm`          | never prompt                                    |
 | `--dry-run`            | show the commands instead of running them       |
+| `--parallel <n>`       | how many winget commands run at once (default 4) |
 | `--backend scoop\|choco` | use scoop or Chocolatey (or set `RAY_BACKEND`) |
 
 Anything else goes straight to winget: `ray pin list`, `ray export -o pkgs.json`.
